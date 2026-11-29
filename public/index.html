@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Discord Video Compressor</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #181b21;
+    --accent: #5865f2;
+    --accent-hover: #4752c4;
+    --text: #e9eaec;
+    --muted: #b5bac1;
+    --border: #2b2d35;
+    --success: #3ba55c;
+    --danger: #ed4245;
+  }
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0; padding: 0;
+    height: 100%;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+    background: radial-gradient(1200px 700px at 10% -10%, #1b1f29 0%, var(--bg) 60%);
+    color: var(--text);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .container {
+    width: 92%;
+    max-width: 720px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.35);
+    padding: 28px 28px 20px;
+  }
+
+  h1 {
+    margin: 0 0 6px;
+    font-size: 22px;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .badge {
+    font-size: 12px;
+    background: var(--accent);
+    color: #fff;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-weight: 700;
+  }
+  p { margin: 2px 0 16px; color: var(--muted); }
+
+  .drop-zone {
+    border: 2px dashed var(--border);
+    border-radius: 12px;
+    padding: 28px;
+    text-align: center;
+    transition: border-color .2s, background .2s;
+    cursor: pointer;
+    position: relative;
+  }
+  .drop-zone.dragover {
+    border-color: var(--accent);
+    background: rgba(88,101,242,0.08);
+  }
+  .drop-zone input[type="file"] {
+    position: absolute; inset: 0; opacity: 0; cursor: pointer;
+  }
+  .icon {
+    width: 56px; height: 56px;
+    margin: 0 auto 10px;
+    background: rgba(88,101,242,0.15);
+    border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .icon svg { width: 28px; height: 28px; color: var(--accent); }
+
+  .file-info {
+    display: flex; align-items: center; gap: 10px;
+    margin-top: 10px;
+    padding: 10px 12px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .file-info .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-info .size { color: var(--muted); font-size: 12px; }
+
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  button {
+    flex: 1; padding: 12px; border: none; border-radius: 10px; font-weight: 600; cursor: pointer;
+    background: var(--accent); color: #fff; transition: background .2s, transform .05s;
+  }
+  button:hover { background: var(--accent-hover); }
+  button:active { transform: translateY(1px); }
+  button.secondary { background: #2b2d35; color: var(--text); }
+  button.secondary:hover { background: #373a45; }
+
+  .progress-wrap {
+    margin-top: 12px;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .progress {
+    height: 10px; width: 0%;
+    background: linear-gradient(90deg, var(--accent), #8ea1f7);
+    transition: width .3s ease;
+  }
+
+  .result {
+    margin-top: 14px;
+    display: none;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: rgba(255,255,255,0.03);
+  }
+  .result.show { display: block; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
+  .stat { text-align: center; }
+  .stat .num { font-weight: 800; font-size: 16px; }
+  .stat .lbl { font-size: 11px; color: var(--muted); }
+
+  video {
+    width: 100%; border-radius: 10px; border: 1px solid var(--border);
+    max-height: 360px; background: #000;
+  }
+
+  .error { margin-top: 12px; color: var(--danger); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Discord Video Compressor <span class="badge">50 MB</span></h1>
+  <p>Upload a video and we’ll automatically compress it to fit Discord’s file limits while keeping quality high.</p>
+
+  <div class="drop-zone" id="dropZone">
+    <input type="file" id="fileInput" accept="video/*" />
+    <div class="icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+    </div>
+    <div id="dropText"><strong>Click or drag a video here</strong><br/><small>MP4, MOV, AVI, MKV, WebM up to 2 GB</small></div>
+  </div>
+
+  <div class="file-info hidden" id="fileInfo">
+    <div class="name" id="fileName">-</div>
+    <div class="size" id="fileSize">-</div>
+    <button class="secondary" id="clearBtn" type="button" style="flex:0 0 auto;padding:6px 10px;">Remove</button>
+  </div>
+
+  <div class="progress-wrap hidden" id="progressWrap">
+    <div class="progress hidden" id="progressBar"></div>
+  </div>
+
+  <div class="row" id="actionRow">
+    <button id="compressBtn" disabled>Compress to ~50 MB</button>
+  </div>
+
+  <div class="result" id="result">
+    <div class="stats">
+      <div class="stat"><div class="num" id="stOriginal">-</div><div class="lbl">Original</div></div>
+      <div class="stat"><div class="num" id="stCompressed">-</div><div class="lbl">Compressed</div></div>
+      <div class="stat"><div class="num" id="stDuration">-</div><div class="lbl">Duration</div></div>
+      <div class="stat"><div class="num" id="stBitrate">-</div><div class="lbl">Target Bitrate</div></div>
+    </div>
+    <video id="preview" controls playsinline muted loop preload="metadata"></video>
+    <div class="row" style="margin-top:10px">
+      <button id="downloadBtn">Download</button>
+      <button class="secondary" id="againBtn">Compress another</button>
+    </div>
+  </div>
+
+  <div class="error hidden" id="error"></div>
+</div>
+
+<script>
+  const dropZone = document.getElementById('dropZone');
+  const fileInput = document.getElementById('fileInput');
+  const dropText = document.getElementById('dropText');
+  const fileInfo = document.getElementById('fileInfo');
+  const fileNameEl = document.getElementById('fileName');
+  const fileSizeEl = document.getElementById('fileSize');
+  const clearBtn = document.getElementById('clearBtn');
+  const compressBtn = document.getElementById('compressBtn');
+  const progressWrap = document.getElementById('progressWrap');
+  const progressBar = document.getElementById('progressBar');
+  const result = document.getElementById('result');
+  const downloadBtn = document.getElementById('downloadBtn');
+  const againBtn = document.getElementById('againBtn');
+  const preview = document.getElementById('preview');
+  const errorEl = document.getElementById('error');
+
+  let selectedFile = null;
+  let downloadUrl = null;
+
+  function formatMB(bytes) {
+    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function showError(msg) {
+    errorEl.textContent = msg;
+    errorEl.classList.remove('hidden');
+  }
+  function hideError() {
+    errorEl.classList.add('hidden');
+  }
+
+  function selectFile(file) {
+    if (!file) return;
+    selectedFile = file;
+    fileNameEl.textContent = file.name;
+    fileSizeEl.textContent = formatMB(file.size);
+    fileInfo.classList.remove('hidden');
+    dropText.innerHTML = '<strong>File selected</strong><br/><small>Review below and press Compress</small>';
+    compressBtn.disabled = false;
+    hideError();
+  }
+
+  function resetUI() {
+    selectedFile = null;
+    fileInfo.classList.add('hidden');
+    dropText.innerHTML = '<strong>Click or drag a video here</strong><br/><small>MP4, MOV, AVI, MKV, WebM up to 2 GB</small>';
+    compressBtn.disabled = true;
+    result.classList.remove('show');
+    preview.src = '';
+    progressWrap.classList.add('hidden');
+    progressBar.classList.add('hidden');
+    progressBar.style.width = '0%';
+    downloadUrl = null;
+    hideError();
+    fileInput.value = '';
+  }
+
+  dropZone.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', (e) => selectFile(e.target.files?.[0]));
+
+  dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+  dropZone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropZone.classList.remove('dragover');
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.type.startsWith('video/')) selectFile(file);
+  });
+
+  clearBtn.addEventListener('click', (e) => { e.stopPropagation(); resetUI(); });
+  againBtn.addEventListener('click', resetUI);
+
+  compressBtn.addEventListener('click', async () => {
+    if (!selectedFile) return;
+    compressBtn.disabled = true;
+    progressWrap.classList.remove('hidden');
+    progressBar.classList.remove('hidden');
+    progressBar.style.width = '10%';
+    hideError();
+
+    const form = new FormData();
+    form.append('video', selectedFile);
+
+    try {
+      const xhr = new XMLHttpRequest();
+      const promise = new Promise((resolve, reject) => {
+        xhr.upload.addEventListener('progress', (e) => {
+          if (e.lengthComputable) {
+            const pct = Math.round((e.loaded / e.total) * 70); // upload portion is 0-70%
+            progressBar.style.width = pct + '%';
+          }
+        });
+        xhr.addEventListener('load', () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(xhr.response);
+          } else {
+            reject(new Error('Upload/Compression failed'));
+          }
+        });
+        xhr.addEventListener('error', () => reject(new Error('Network error')));
+        xhr.responseType = 'json';
+        xhr.open('POST', '/compress');
+        xhr.send(form);
+      });
+
+      progressBar.style.width = '80%';
+      const data = await promise;
+      progressBar.style.width = '100%';
+
+      if (!data.success) {
+        throw new Error(data.error || 'Unknown error');
+      }
+
+      downloadUrl = data.downloadUrl;
+
+      document.getElementById('stOriginal').textContent = data.originalSizeMB + ' MB';
+      document.getElementById('stCompressed').textContent = data.compressedSizeMB + ' MB';
+      document.getElementById('stDuration').textContent = data.durationSec + ' s';
+      document.getElementById('stBitrate').textContent = data.targetBitrateKbps + ' kbps';
+
+      result.classList.add('show');
+      preview.src = downloadUrl;
+    } catch (err) {
+      showError(err?.message || 'Something went wrong.');
+    } finally {
+      compressBtn.disabled = false;
+    }
+  });
+
+  downloadBtn.addEventListener('click', () => {
+    if (!downloadUrl) return;
+    const a = document.createElement('a');
+    a.href = downloadUrl;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+</script>
+</body>
+</html>
