@@ -136,7 +136,7 @@
 <body>
 <div class="container">
   <h1>Discord Video Compressor <span class="badge">50 MB</span></h1>
-  <p>Upload a video and we’ll automatically compress it to fit Discord’s file limits while keeping quality high.</p>
+  <p>Pick a video and it gets compressed to fit Discord’s file limit, right in your browser. Nothing is uploaded.</p>
 
   <div class="drop-zone" id="dropZone">
     <input type="file" id="fileInput" accept="video/*" />
@@ -147,7 +147,7 @@
         <line x1="12" y1="3" x2="12" y2="15"/>
       </svg>
     </div>
-    <div id="dropText"><strong>Click or drag a video here</strong><br/><small>MP4, MOV, AVI, MKV, WebM up to 2 GB</small></div>
+    <div id="dropText"><strong>Click or drag a video here</strong><br/><small>MP4, MOV, AVI, MKV, WebM</small></div>
   </div>
 
   <div class="file-info hidden" id="fileInfo">
@@ -181,145 +181,6 @@
   <div class="error hidden" id="error"></div>
 </div>
 
-<script>
-  const dropZone = document.getElementById('dropZone');
-  const fileInput = document.getElementById('fileInput');
-  const dropText = document.getElementById('dropText');
-  const fileInfo = document.getElementById('fileInfo');
-  const fileNameEl = document.getElementById('fileName');
-  const fileSizeEl = document.getElementById('fileSize');
-  const clearBtn = document.getElementById('clearBtn');
-  const compressBtn = document.getElementById('compressBtn');
-  const progressWrap = document.getElementById('progressWrap');
-  const progressBar = document.getElementById('progressBar');
-  const result = document.getElementById('result');
-  const downloadBtn = document.getElementById('downloadBtn');
-  const againBtn = document.getElementById('againBtn');
-  const preview = document.getElementById('preview');
-  const errorEl = document.getElementById('error');
-
-  let selectedFile = null;
-  let downloadUrl = null;
-
-  function formatMB(bytes) {
-    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
-  }
-
-  function showError(msg) {
-    errorEl.textContent = msg;
-    errorEl.classList.remove('hidden');
-  }
-  function hideError() {
-    errorEl.classList.add('hidden');
-  }
-
-  function selectFile(file) {
-    if (!file) return;
-    selectedFile = file;
-    fileNameEl.textContent = file.name;
-    fileSizeEl.textContent = formatMB(file.size);
-    fileInfo.classList.remove('hidden');
-    dropText.innerHTML = '<strong>File selected</strong><br/><small>Review below and press Compress</small>';
-    compressBtn.disabled = false;
-    hideError();
-  }
-
-  function resetUI() {
-    selectedFile = null;
-    fileInfo.classList.add('hidden');
-    dropText.innerHTML = '<strong>Click or drag a video here</strong><br/><small>MP4, MOV, AVI, MKV, WebM up to 2 GB</small>';
-    compressBtn.disabled = true;
-    result.classList.remove('show');
-    preview.src = '';
-    progressWrap.classList.add('hidden');
-    progressBar.classList.add('hidden');
-    progressBar.style.width = '0%';
-    downloadUrl = null;
-    hideError();
-    fileInput.value = '';
-  }
-
-  dropZone.addEventListener('click', () => fileInput.click());
-  fileInput.addEventListener('change', (e) => selectFile(e.target.files?.[0]));
-
-  dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
-  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
-  dropZone.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dropZone.classList.remove('dragover');
-    const file = e.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('video/')) selectFile(file);
-  });
-
-  clearBtn.addEventListener('click', (e) => { e.stopPropagation(); resetUI(); });
-  againBtn.addEventListener('click', resetUI);
-
-  compressBtn.addEventListener('click', async () => {
-    if (!selectedFile) return;
-    compressBtn.disabled = true;
-    progressWrap.classList.remove('hidden');
-    progressBar.classList.remove('hidden');
-    progressBar.style.width = '10%';
-    hideError();
-
-    const form = new FormData();
-    form.append('video', selectedFile);
-
-    try {
-      const xhr = new XMLHttpRequest();
-      const promise = new Promise((resolve, reject) => {
-        xhr.upload.addEventListener('progress', (e) => {
-          if (e.lengthComputable) {
-            const pct = Math.round((e.loaded / e.total) * 70); // upload portion is 0-70%
-            progressBar.style.width = pct + '%';
-          }
-        });
-        xhr.addEventListener('load', () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            resolve(xhr.response);
-          } else {
-            reject(new Error('Upload/Compression failed'));
-          }
-        });
-        xhr.addEventListener('error', () => reject(new Error('Network error')));
-        xhr.responseType = 'json';
-        xhr.open('POST', '/compress');
-        xhr.send(form);
-      });
-
-      progressBar.style.width = '80%';
-      const data = await promise;
-      progressBar.style.width = '100%';
-
-      if (!data.success) {
-        throw new Error(data.error || 'Unknown error');
-      }
-
-      downloadUrl = data.downloadUrl;
-
-      document.getElementById('stOriginal').textContent = data.originalSizeMB + ' MB';
-      document.getElementById('stCompressed').textContent = data.compressedSizeMB + ' MB';
-      document.getElementById('stDuration').textContent = data.durationSec + ' s';
-      document.getElementById('stBitrate').textContent = data.targetBitrateKbps + ' kbps';
-
-      result.classList.add('show');
-      preview.src = downloadUrl;
-    } catch (err) {
-      showError(err?.message || 'Something went wrong.');
-    } finally {
-      compressBtn.disabled = false;
-    }
-  });
-
-  downloadBtn.addEventListener('click', () => {
-    if (!downloadUrl) return;
-    const a = document.createElement('a');
-    a.href = downloadUrl;
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  });
-</script>
+<script type="module" src="app.js"></script>
 </body>
 </html>
