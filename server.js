@@ -10,7 +10,20 @@ const app = express();
 const PORT = process.env.PORT || 3003;
 
 const TARGET_MB = 50;
-const TARGET_BYTES = TARGET_MB * 1024 * 1024;
+const TARGET_BYTES = TARGET_MB * 1000 * 1000; // decimal MB, the stricter reading of "50 MB"
+const SIZE_HEADROOM = 0.95; // room for mp4 container overhead and encoder drift
+const MAX_ATTEMPTS = 3;
+
+const AUDIO_BITRATE = 128000;
+const MIN_VIDEO_BITRATE = 100000;
+const MAX_VIDEO_BITRATE = 8000000; // no point spending more than this on 1080p
+
+// Lower bitrates look better at lower resolutions
+const HEIGHT_STEPS = [
+  { minBitrate: 4000000, height: 1080 },
+  { minBitrate: 2000000, height: 720 },
+  { minBitrate: 0, height: 480 },
+];
 
 // Ensure uploads directory exists
 const uploadsDir = path.join(__dirname, 'uploads');
@@ -47,50 +60,60 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage, limits: { fileSize: 2 * 1024 * 1024 * 1024 } }); // 2GB limit
 
-// Estimate bitrate for target size with quality-aware logic
-function computeBitrate(durationSec, width, height, frameRate) {
-  const audioRate = 128000; // 128 kbps AAC
-  // Available bits for video
-  const totalBits = TARGET_BYTES * 8;
-  const availableVideoBits = totalBits - (audioRate * durationSec);
-  let videoBitrate = Math.floor(availableVideoBits / durationSec);
+const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
-  // Quality floor/ceiling
-  const minBitrate = 500000;
-  videoBitrate = Math.max(videoBitrate, minBitrate);
-
-  // If resolution is very high, cap bitrate to avoid severe artifacting
-  const pixels = width * height;
-  if (pixels > 1920 * 1080 && videoBitrate < 3000000) {
-    // too large for too low bitrate; scale down later in ffmpeg
-    videoBitrate = Math.max(videoBitrate, 2500000);
-  }
-
-  return { videoBitrate, audioBitrate: audioRate };
+// Split the size budget between audio and video
+function computeBitrates(durationSec, hasAudio) {
+  const audioBitrate = hasAudio ? AUDIO_BITRATE : 0;
+  const totalBitrate = (TARGET_BYTES * 8 * SIZE_HEADROOM) / durationSec;
+  const videoBitrate = Math.floor(clamp(totalBitrate - audioBitrate, MIN_VIDEO_BITRATE, MAX_VIDEO_BITRATE));
+  return { videoBitrate, audioBitrate };
 }
 
-function ffmpegCompress(inputPath, outputPath, targetBitrate) {
-  return new Promise((resolve, reject) => {
-    ffmpeg(inputPath)
-      .videoCodec('libx264')
-      .audioCodec('aac')
-      .audioBitrate(128)
-      .videoBitrate(Math.floor(targetBitrate / 1000))
-      .fps(30)
-      .addOption('-preset', 'slow')
-      .addOption('-movflags', '+faststart')
-      .addOption('-profile:v', 'high')
-      .addOption('-pix_fmt', 'yuv420p')
-      // Fit within 1920x1080, keep aspect ratio, no upscale, lanczos for quality, ensure even dimensions
-      .addOption('-vf', "scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2")
-      .on('end', () => {
-        resolve(outputPath);
-      })
-      .on('error', (err) => {
-        reject(err);
-      })
-      .save(outputPath);
-  });
+const maxHeightFor = (videoBitrate) => HEIGHT_STEPS.find(step => videoBitrate >= step.minBitrate).height;
+
+// Fit inside a 16:9 box for that height, keep aspect ratio, never upscale, keep dimensions even
+function scaleFilter(videoBitrate) {
+  const height = maxHeightFor(videoBitrate);
+  const width = Math.round((height * 16) / 9);
+  return `scale='min(iw,${width})':'min(ih,${height})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos`;
+}
+
+const runFfmpeg = (command) =>
+  new Promise((resolve, reject) => command.on('end', resolve).on('error', reject).run());
+
+// Two-pass x264: pass 1 studies the video, pass 2 spends the bitrate where needed and lands on target size
+async function encodeTwoPass(inputPath, outputPath, { videoBitrate, audioBitrate }) {
+  const passLogFile = outputPath.replace(/\.mp4$/, '-pass');
+  const videoOptions = [
+    '-c:v', 'libx264',
+    '-b:v', String(videoBitrate),
+    '-preset', 'slow',
+    '-profile:v', 'high',
+    '-pix_fmt', 'yuv420p',
+    '-r', '30',
+    '-vf', scaleFilter(videoBitrate),
+    '-passlogfile', passLogFile,
+  ];
+  const audioOptions = audioBitrate ? ['-c:a', 'aac', '-b:a', String(audioBitrate)] : ['-an'];
+
+  try {
+    await runFfmpeg(ffmpeg(inputPath).outputOptions([...videoOptions, '-pass', '1', '-an', '-f', 'null']).output(os.devNull));
+    await runFfmpeg(ffmpeg(inputPath).outputOptions([...videoOptions, '-pass', '2', ...audioOptions, '-movflags', '+faststart']).output(outputPath));
+  } finally {
+    ['-0.log', '-0.log.mbtree'].forEach(suffix => fs.unlink(passLogFile + suffix, () => {}));
+  }
+}
+
+// Encode, check the real size, and retry at a lower bitrate if it still came out too big
+async function compressToTarget(inputPath, outputPath, bitrates, attempt = 1) {
+  await encodeTwoPass(inputPath, outputPath, bitrates);
+  const { size } = fs.statSync(outputPath);
+  if (size <= TARGET_BYTES) return { size, ...bitrates };
+  if (attempt >= MAX_ATTEMPTS) throw new Error(`Could not get the video under ${TARGET_MB} MB (it may be too long).`);
+
+  const videoBitrate = Math.floor(bitrates.videoBitrate * (TARGET_BYTES / size) * SIZE_HEADROOM);
+  return compressToTarget(inputPath, outputPath, { ...bitrates, videoBitrate }, attempt + 1);
 }
 
 // Upload and compress endpoint
@@ -113,15 +136,10 @@ app.post('/compress', upload.single('video'), async (req, res) => {
     });
 
     const duration = parseFloat(probe.format.duration) || 1;
-    const { width = 1920, height = 1080 } = (probe.streams.find(s => s.width) || {});
-    const frameRate = eval(probe.streams.find(s => s.avg_frame_rate)?.avg_frame_rate || '30');
+    const hasAudio = probe.streams.some(s => s.codec_type === 'audio');
 
-    const { videoBitrate, audioBitrate } = computeBitrate(duration, width, height, frameRate);
-
-    await ffmpegCompress(inputPath, outputPath, videoBitrate);
-
-    const outputStats = fs.statSync(outputPath);
-    const outputSizeMB = (outputStats.size / (1024 * 1024)).toFixed(2);
+    const { size, videoBitrate } = await compressToTarget(inputPath, outputPath, computeBitrates(duration, hasAudio));
+    const outputSizeMB = (size / (1000 * 1000)).toFixed(2);
 
     // Remove input after processing
     fs.unlink(inputPath, () => {});
@@ -130,7 +148,7 @@ app.post('/compress', upload.single('video'), async (req, res) => {
       success: true,
       originalName: req.file.originalname,
       downloadUrl: `/download?file=${encodeURIComponent(path.basename(outputPath))}`,
-      originalSizeMB: (req.file.size / (1024 * 1024)).toFixed(2),
+      originalSizeMB: (req.file.size / (1000 * 1000)).toFixed(2),
       compressedSizeMB: outputSizeMB,
       durationSec: Math.round(duration),
       targetBitrateKbps: Math.round(videoBitrate / 1000)
