@@ -36,5 +36,3 @@ next-env.d.ts
 
 .idea
 design-explorations
-# compressed video output
-/uploads
