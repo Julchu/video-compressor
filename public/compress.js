@@ -3,11 +3,25 @@ import { FFmpeg } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist
 const FFMPEG_BASE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/esm';
 const CORE_BASE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm';
 
-const TARGET_BYTES = 50 * 1024 * 1024;
+const TARGET_MB = 50;
+const TARGET_BYTES = TARGET_MB * 1000 * 1000; // decimal MB, the stricter reading of "50 MB"
+const SIZE_HEADROOM = 0.95; // room for mp4 container overhead and encoder drift
+const MAX_ATTEMPTS = 3;
+
 const AUDIO_BPS = 128000;
-const MIN_VIDEO_BPS = 500000;
+const MIN_VIDEO_BPS = 100000;
+const MAX_VIDEO_BPS = 8000000; // no point spending more than this on 1080p
+
+// Lower bitrates look better at lower resolutions
+const HEIGHT_STEPS = [
+  { minBitrate: 4000000, height: 1080 },
+  { minBitrate: 2000000, height: 720 },
+  { minBitrate: 0, height: 480 },
+];
+
 const INPUT_DIR = '/input';
 const OUTPUT_FILE = 'output.mp4';
+const PROBE_FILE = 'probe.json';
 
 // Browsers block cross-origin worker scripts, so a same-origin blob worker imports the CDN one
 const workerURL = () =>
@@ -33,33 +47,67 @@ const loadFFmpeg = () => {
   return ffmpegLoader.promise;
 };
 
-const probeDurationSec = async (ffmpeg, inputPath) => {
-  await ffmpeg.ffprobe(['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', inputPath, '-o', 'duration.txt']);
-  const duration = parseFloat(await ffmpeg.readFile('duration.txt', 'utf8'));
-  await ffmpeg.deleteFile('duration.txt');
-  return duration > 0 ? duration : 1;
+const probe = async (ffmpeg, inputPath) => {
+  await ffmpeg.ffprobe(['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', inputPath, '-o', PROBE_FILE]);
+  const { format, streams = [] } = JSON.parse(await ffmpeg.readFile(PROBE_FILE, 'utf8'));
+  await ffmpeg.deleteFile(PROBE_FILE);
+  const duration = parseFloat(format?.duration);
+  return {
+    durationSec: duration > 0 ? duration : 1,
+    hasAudio: streams.some((stream) => stream.codec_type === 'audio'),
+  };
 };
 
-// shortcut: the 500 kbps floor overshoots 50 MB for videos longer than ~13 min, add a warning or lower floor if that matters
-const videoBitrateFor = (durationSec) =>
-  Math.max(MIN_VIDEO_BPS, Math.floor((TARGET_BYTES * 8 - AUDIO_BPS * durationSec) / durationSec));
+const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
-const compressArgs = (inputPath, videoBitrate) => [
+// Split the size budget between audio and video
+const bitratesFor = ({ durationSec, hasAudio }) => {
+  const audioBitrate = hasAudio ? AUDIO_BPS : 0;
+  const totalBitrate = (TARGET_BYTES * 8 * SIZE_HEADROOM) / durationSec;
+  const videoBitrate = Math.floor(clamp(totalBitrate - audioBitrate, MIN_VIDEO_BPS, MAX_VIDEO_BPS));
+  return { videoBitrate, audioBitrate };
+};
+
+const maxHeightFor = (videoBitrate) => HEIGHT_STEPS.find((step) => videoBitrate >= step.minBitrate).height;
+
+// Fit inside a 16:9 box for that height, keep aspect ratio, never upscale, keep dimensions even
+const scaleFilter = (videoBitrate) => {
+  const height = maxHeightFor(videoBitrate);
+  const width = Math.round((height * 16) / 9);
+  return `scale='min(iw,${width})':'min(ih,${height})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos`;
+};
+
+// One pass, with maxrate/bufsize keeping x264 from drifting over the average bitrate
+const compressArgs = (inputPath, { videoBitrate, audioBitrate }) => [
   '-y',
   '-i', inputPath,
   '-c:v', 'libx264',
-  '-b:v', `${Math.floor(videoBitrate / 1000)}k`,
+  '-b:v', String(videoBitrate),
+  '-maxrate', String(videoBitrate),
+  '-bufsize', String(videoBitrate * 2),
   '-preset', 'veryfast',
   '-profile:v', 'high',
   '-pix_fmt', 'yuv420p',
   '-r', '30',
-  // Fit within 1920x1080, keep aspect ratio, no upscale, even dimensions
-  '-vf', 'scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2',
-  '-c:a', 'aac',
-  '-b:a', `${AUDIO_BPS / 1000}k`,
+  '-vf', scaleFilter(videoBitrate),
+  ...(audioBitrate ? ['-c:a', 'aac', '-b:a', String(audioBitrate)] : ['-an']),
   '-movflags', '+faststart',
   OUTPUT_FILE,
 ];
+
+// Encode, check the real size, and retry at a lower bitrate if it still came out too big
+const encodeToTarget = async (ffmpeg, inputPath, bitrates, attempt = 1) => {
+  const exitCode = await ffmpeg.exec(compressArgs(inputPath, bitrates));
+  if (exitCode !== 0) throw new Error('Compression failed.');
+
+  const data = await ffmpeg.readFile(OUTPUT_FILE);
+  await ffmpeg.deleteFile(OUTPUT_FILE);
+  if (data.byteLength <= TARGET_BYTES) return { data, ...bitrates };
+  if (attempt >= MAX_ATTEMPTS) throw new Error(`Could not get the video under ${TARGET_MB} MB (it may be too long).`);
+
+  const videoBitrate = Math.floor(bitrates.videoBitrate * (TARGET_BYTES / data.byteLength) * SIZE_HEADROOM);
+  return encodeToTarget(ffmpeg, inputPath, { ...bitrates, videoBitrate }, attempt + 1);
+};
 
 // WORKERFS reads the file in place, so big inputs are never copied into wasm memory
 export const compressVideo = async (file, onProgress) => {
@@ -70,14 +118,9 @@ export const compressVideo = async (file, onProgress) => {
   await ffmpeg.mount('WORKERFS', { files: [file] }, INPUT_DIR);
   ffmpeg.on('progress', handleProgress);
   try {
-    const durationSec = await probeDurationSec(ffmpeg, inputPath);
-    const videoBitrate = videoBitrateFor(durationSec);
-    const exitCode = await ffmpeg.exec(compressArgs(inputPath, videoBitrate));
-    if (exitCode !== 0) throw new Error('Compression failed.');
-
-    const data = await ffmpeg.readFile(OUTPUT_FILE);
-    await ffmpeg.deleteFile(OUTPUT_FILE);
-    return { blob: new Blob([data], { type: 'video/mp4' }), durationSec, videoBitrate };
+    const info = await probe(ffmpeg, inputPath);
+    const { data, videoBitrate } = await encodeToTarget(ffmpeg, inputPath, bitratesFor(info));
+    return { blob: new Blob([data], { type: 'video/mp4' }), durationSec: info.durationSec, videoBitrate };
   } finally {
     ffmpeg.off('progress', handleProgress);
     await ffmpeg.unmount(INPUT_DIR);

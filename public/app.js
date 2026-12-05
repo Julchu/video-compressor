@@ -18,7 +18,7 @@ const COMPRESS_LABEL = compressBtn.textContent;
 
 const state = { file: null, output: null };
 
-const formatMB = (bytes) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+const formatMB = (bytes) => `${(bytes / (1000 * 1000)).toFixed(2)} MB`;
 const outputName = (file) => `discord-${file.name.replace(/\.[^.]+$/, '')}.mp4`;
 
 const showError = (message) => {
