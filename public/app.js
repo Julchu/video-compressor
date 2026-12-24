@@ -1,6 +1,6 @@
 import { compressVideo, SIZES } from './compress.js';
-
-const byId = (id) => document.getElementById(id);
+import { closeEditor, getEdits, openEditor, pausePreview } from './editor.js';
+import { byId } from './utils.js';
 
 const dropZone = byId('dropZone');
 const fileInput = byId('fileInput');
@@ -55,12 +55,14 @@ const setFile = (file) => {
 const selectFile = (file) => {
   if (!file || isBusy()) return;
   setFile(file);
+  openEditor(file);
   byId('fileName').textContent = file.name;
   byId('fileSize').textContent = formatMB(file.size);
 };
 
 const resetUI = () => {
   setFile(null);
+  closeEditor();
   fileInput.value = '';
 };
 
@@ -77,6 +79,7 @@ const showResult = (file, { blob, durationSec, videoBitrate }) => {
 const compress = async () => {
   if (!state.file) return;
   clearOutput();
+  pausePreview();
   setBusy(true);
   compressBtn.textContent = 'Loading compressor (~30 MB, first time only)…';
   progressWrap.classList.remove('hidden');
@@ -85,7 +88,7 @@ const compress = async () => {
 
   try {
     const size = SIZES[sizeSelect.value];
-    showResult(state.file, await compressVideo(state.file, { size }, setProgress));
+    showResult(state.file, await compressVideo(state.file, { size, edits: getEdits() }, setProgress));
     setProgress(1);
   } catch (err) {
     showError(String(err?.message ?? err ?? 'Something went wrong.'));
@@ -122,3 +125,4 @@ byId('clearBtn').addEventListener('click', resetUI);
 byId('againBtn').addEventListener('click', resetUI);
 compressBtn.addEventListener('click', compress);
 byId('downloadBtn').addEventListener('click', download);
+preview.addEventListener('loadedmetadata', () => result.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));

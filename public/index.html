@@ -106,6 +106,76 @@
   button.secondary { background: #2b2d35; color: var(--text); }
   button.secondary:hover { background: #373a45; }
 
+  .editor { margin-top: 12px; }
+  .editor video { display: block; cursor: pointer; }
+  .player-bar { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .player-bar button { flex: 0 0 72px; padding: 8px 0; }
+  .time { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+
+  /* Three stacked range inputs: playhead, start cutter, end cutter */
+  .timeline {
+    --thumb: 14px;
+    --bar: 44px;
+    --full: 62px;
+    position: relative;
+    height: var(--full);
+    margin: 6px calc(var(--thumb) / 2) 0;
+  }
+  .timeline .bar {
+    position: absolute; bottom: 0; left: calc(var(--thumb) / 2); right: calc(var(--thumb) / 2);
+    height: var(--bar);
+    background: rgba(255,255,255,0.06);
+  }
+  .timeline .selection {
+    position: absolute; inset: 0 calc((1 - var(--end, 1)) * 100%) 0 calc(var(--start, 0) * 100%);
+    background: rgba(88,101,242,0.35);
+    border-block: 2px solid var(--accent);
+  }
+  .timeline input {
+    position: absolute; left: 0; bottom: 0;
+    width: 100%; height: var(--bar); margin: 0;
+    appearance: none; background: none; pointer-events: none;
+  }
+  .timeline .playhead { height: var(--full); pointer-events: auto; cursor: pointer; }
+  .timeline .start { transform: translateX(calc(var(--thumb) / -2)); }
+  .timeline .end { transform: translateX(calc(var(--thumb) / 2)); }
+
+  .timeline input::-webkit-slider-thumb {
+    appearance: none; pointer-events: auto; cursor: ew-resize;
+    width: var(--thumb); height: var(--bar);
+    border: none; border-radius: 4px;
+    background: linear-gradient(#fff, #fff) center / 2px 16px no-repeat var(--accent);
+  }
+  .timeline input::-moz-range-thumb {
+    pointer-events: auto; cursor: ew-resize;
+    width: var(--thumb); height: var(--bar);
+    border: none; border-radius: 4px;
+    background: linear-gradient(#fff, #fff) center / 2px 16px no-repeat var(--accent);
+  }
+  .timeline .playhead::-webkit-slider-thumb {
+    height: var(--full); border-radius: 0;
+    background: radial-gradient(circle at 50% 7px, #fff 6px, transparent 6.5px), linear-gradient(#fff, #fff) center / 2px 100% no-repeat;
+  }
+  .timeline .playhead::-moz-range-thumb {
+    height: var(--full); border-radius: 0;
+    background: radial-gradient(circle at 50% 7px, #fff 6px, transparent 6.5px), linear-gradient(#fff, #fff) center / 2px 100% no-repeat;
+  }
+
+  .ticks { position: relative; height: 16px; margin: 4px 14px 0; }
+  .ticks span {
+    position: absolute; transform: translateX(-50%);
+    color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums;
+  }
+
+  .fields { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+  .field { flex: 1 1 120px; display: grid; gap: 4px; align-content: start; font-size: 12px; color: var(--muted); }
+  .field output { padding: 9px 0; font-size: 14px; color: var(--text); font-variant-numeric: tabular-nums; }
+  .field input[type="text"] {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+    background: rgba(255,255,255,0.03); color: var(--text); font: inherit; font-size: 14px; font-variant-numeric: tabular-nums;
+  }
+  .note { margin: 12px 0 0; font-size: 13px; }
+
   .progress-wrap {
     margin-top: 12px;
     background: rgba(255,255,255,0.06);
@@ -165,6 +235,29 @@
       <div class="size" id="fileSize">-</div>
       <button class="secondary" id="clearBtn" type="button" style="flex:0 0 auto;padding:6px 10px;">Remove</button>
     </div>
+
+    <div class="editor hidden" id="editor">
+      <video id="editorVideo" playsinline preload="auto"></video>
+      <div class="player-bar">
+        <button class="secondary" id="playBtn" type="button">Play</button>
+        <span class="time" id="currentTime"></span>
+      </div>
+
+      <div class="timeline" id="timeline">
+        <div class="bar"><div class="selection"></div></div>
+        <input class="playhead" id="playhead" type="range" min="0" step="0.01" aria-label="Current time" />
+        <input class="start" id="startRange" type="range" min="0" step="0.01" aria-label="Start cut" />
+        <input class="end" id="endRange" type="range" min="0" step="0.01" aria-label="End cut" />
+      </div>
+      <div class="ticks" id="ticks" aria-hidden="true"></div>
+
+      <div class="fields">
+        <label class="field">Start <input id="startInput" type="text" autocomplete="off" /></label>
+        <label class="field">End <input id="endInput" type="text" autocomplete="off" /></label>
+        <label class="field">New length <output id="clipLength"></output></label>
+      </div>
+    </div>
+    <p class="note hidden" id="previewError">This browser can’t preview this video, so it can’t be trimmed. It can still be compressed.</p>
 
     <div class="progress-wrap hidden" id="progressWrap">
       <div class="progress" id="progressBar"></div>

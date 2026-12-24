@@ -1,4 +1,5 @@
 import { FFmpeg } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/esm/index.js';
+import { clamp } from './utils.js';
 
 const FFMPEG_BASE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/esm';
 const CORE_BASE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm';
@@ -63,10 +64,13 @@ const probe = async (ffmpeg, inputPath) => {
   };
 };
 
-const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+const clipFor = ({ startSec, endSec }, info) => ({
+  startSec,
+  durationSec: (endSec ?? info.durationSec) - startSec,
+});
 
 // Split the size budget between audio and video
-const bitratesFor = ({ durationSec, hasAudio }, { aimMB }) => {
+const bitratesFor = ({ durationSec }, hasAudio, { aimMB }) => {
   const totalBitrate = (aimMB * BYTES_PER_MB * 8) / durationSec;
   const audioBitrate = hasAudio ? Math.floor(clamp(totalBitrate * AUDIO_SHARE, MIN_AUDIO_BPS, MAX_AUDIO_BPS)) : 0;
   const videoBitrate = Math.floor(clamp(totalBitrate - audioBitrate, MIN_VIDEO_BPS, MAX_VIDEO_BPS));
@@ -83,8 +87,10 @@ const scaleFilter = (videoBitrate) => {
 };
 
 // One pass, with maxrate/bufsize keeping x264 from drifting over the average bitrate
-const compressArgs = (inputPath, { videoBitrate, audioBitrate }) => [
+const compressArgs = (inputPath, clip, { videoBitrate, audioBitrate }) => [
   '-y',
+  '-ss', String(clip.startSec),
+  '-t', String(clip.durationSec),
   '-i', inputPath,
   '-c:v', 'libx264',
   '-b:v', String(videoBitrate),
@@ -101,8 +107,8 @@ const compressArgs = (inputPath, { videoBitrate, audioBitrate }) => [
 ];
 
 // Encode, check the real size, and retry at a lower bitrate if it still came out too big
-const encodeToTarget = async (ffmpeg, inputPath, bitrates, size, attempt = 1) => {
-  const exitCode = await ffmpeg.exec(compressArgs(inputPath, bitrates));
+const encodeToTarget = async (ffmpeg, inputPath, clip, bitrates, size, attempt = 1) => {
+  const exitCode = await ffmpeg.exec(compressArgs(inputPath, clip, bitrates));
   if (exitCode !== 0) throw new Error('Compression failed.');
 
   const data = await ffmpeg.readFile(OUTPUT_FILE);
@@ -112,23 +118,38 @@ const encodeToTarget = async (ffmpeg, inputPath, bitrates, size, attempt = 1) =>
   if (attempt >= MAX_ATTEMPTS) throw new Error(`Could not get the video under ${size.limitMB} MB (it may be too long).`);
 
   const videoBitrate = Math.floor(bitrates.videoBitrate * (size.aimMB / outputMB));
-  return encodeToTarget(ffmpeg, inputPath, { ...bitrates, videoBitrate }, size, attempt + 1);
+  return encodeToTarget(ffmpeg, inputPath, clip, { ...bitrates, videoBitrate }, size, attempt + 1);
+};
+
+// ffmpeg's own progress is based on the full input, so work it out from the encoded time (microseconds)
+const withProgress = async (ffmpeg, { durationSec }, onProgress, run) => {
+  const handleProgress = ({ time }) => {
+    // The first event can hold a huge placeholder instead of a time
+    if (Number.isSafeInteger(time)) onProgress(clamp(time / 1e6 / durationSec, 0, 1));
+  };
+  ffmpeg.on('progress', handleProgress);
+  try {
+    return await run();
+  } finally {
+    ffmpeg.off('progress', handleProgress);
+  }
 };
 
 // WORKERFS reads the file in place, so big inputs are never copied into wasm memory
-export const compressVideo = async (file, { size }, onProgress) => {
+export const compressVideo = async (file, { size, edits }, onProgress) => {
   const ffmpeg = await loadFFmpeg();
   const inputPath = `${INPUT_DIR}/${file.name}`;
-  const handleProgress = ({ progress }) => onProgress(Math.min(Math.max(progress, 0), 1));
 
   await ffmpeg.mount('WORKERFS', { files: [file] }, INPUT_DIR);
-  ffmpeg.on('progress', handleProgress);
   try {
     const info = await probe(ffmpeg, inputPath);
-    const { data, videoBitrate } = await encodeToTarget(ffmpeg, inputPath, bitratesFor(info, size), size);
-    return { blob: new Blob([data], { type: 'video/mp4' }), durationSec: info.durationSec, videoBitrate };
+    const clip = clipFor(edits, info);
+    const bitrates = bitratesFor(clip, info.hasAudio, size);
+    const { data, videoBitrate } = await withProgress(ffmpeg, clip, onProgress, () =>
+      encodeToTarget(ffmpeg, inputPath, clip, bitrates, size),
+    );
+    return { blob: new Blob([data], { type: 'video/mp4' }), durationSec: clip.durationSec, videoBitrate };
   } finally {
-    ffmpeg.off('progress', handleProgress);
     await ffmpeg.unmount(INPUT_DIR);
   }
 };
