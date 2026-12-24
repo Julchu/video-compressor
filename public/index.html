@@ -99,6 +99,10 @@
   button:disabled { opacity: 0.6; cursor: default; }
   button:hover { background: var(--accent-hover); }
   button:active { transform: translateY(1px); }
+  select {
+    padding: 12px; border: 1px solid var(--border); border-radius: 10px;
+    background: #2b2d35; color: var(--text); font: inherit; font-weight: 600; cursor: pointer;
+  }
   button.secondary { background: #2b2d35; color: var(--text); }
   button.secondary:hover { background: #373a45; }
 
@@ -140,7 +144,7 @@
 </head>
 <body>
 <div class="container">
-  <h1>Discord Video Compressor <span class="badge">50 MB</span></h1>
+  <h1>Discord Video Compressor <span class="badge">8 / 50 MB</span></h1>
   <p>Pick a video and it gets compressed to fit Discord’s file limit, right in your browser. Nothing is uploaded.</p>
 
   <div class="drop-zone" id="dropZone">
@@ -167,7 +171,8 @@
     </div>
 
     <div class="row">
-      <button id="compressBtn" type="button">Compress to ~50 MB</button>
+      <select id="sizeSelect" aria-label="Target size"></select>
+      <button id="compressBtn" type="button">Compress</button>
     </div>
   </fieldset>
 

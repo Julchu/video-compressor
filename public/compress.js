@@ -3,13 +3,18 @@ import { FFmpeg } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist
 const FFMPEG_BASE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/esm';
 const CORE_BASE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm';
 
-const TARGET_MB = 50;
-const TARGET_BYTES = TARGET_MB * 1000 * 1000; // decimal MB, the stricter reading of "50 MB"
-const SIZE_HEADROOM = 0.95; // room for mp4 container overhead and encoder drift
+// Aim below the limit to leave room for mp4 overhead and encoder drift
+export const SIZES = [
+  { limitMB: 50, aimMB: 47.5 },
+  { limitMB: 8, aimMB: 7 },
+];
+const BYTES_PER_MB = 1000 * 1000; // decimal MB, the stricter reading of "50 MB"
 const MAX_ATTEMPTS = 3;
 
-const AUDIO_BPS = 128000;
-const MIN_VIDEO_BPS = 100000;
+const MIN_AUDIO_BPS = 32000;
+const MAX_AUDIO_BPS = 128000;
+const AUDIO_SHARE = 0.25; // keeps audio from eating the whole budget on long 8 MB videos
+const MIN_VIDEO_BPS = 50000;
 const MAX_VIDEO_BPS = 8000000; // no point spending more than this on 1080p
 
 // Lower bitrates look better at lower resolutions
@@ -61,9 +66,9 @@ const probe = async (ffmpeg, inputPath) => {
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
 // Split the size budget between audio and video
-const bitratesFor = ({ durationSec, hasAudio }) => {
-  const audioBitrate = hasAudio ? AUDIO_BPS : 0;
-  const totalBitrate = (TARGET_BYTES * 8 * SIZE_HEADROOM) / durationSec;
+const bitratesFor = ({ durationSec, hasAudio }, { aimMB }) => {
+  const totalBitrate = (aimMB * BYTES_PER_MB * 8) / durationSec;
+  const audioBitrate = hasAudio ? Math.floor(clamp(totalBitrate * AUDIO_SHARE, MIN_AUDIO_BPS, MAX_AUDIO_BPS)) : 0;
   const videoBitrate = Math.floor(clamp(totalBitrate - audioBitrate, MIN_VIDEO_BPS, MAX_VIDEO_BPS));
   return { videoBitrate, audioBitrate };
 };
@@ -96,21 +101,22 @@ const compressArgs = (inputPath, { videoBitrate, audioBitrate }) => [
 ];
 
 // Encode, check the real size, and retry at a lower bitrate if it still came out too big
-const encodeToTarget = async (ffmpeg, inputPath, bitrates, attempt = 1) => {
+const encodeToTarget = async (ffmpeg, inputPath, bitrates, size, attempt = 1) => {
   const exitCode = await ffmpeg.exec(compressArgs(inputPath, bitrates));
   if (exitCode !== 0) throw new Error('Compression failed.');
 
   const data = await ffmpeg.readFile(OUTPUT_FILE);
   await ffmpeg.deleteFile(OUTPUT_FILE);
-  if (data.byteLength <= TARGET_BYTES) return { data, ...bitrates };
-  if (attempt >= MAX_ATTEMPTS) throw new Error(`Could not get the video under ${TARGET_MB} MB (it may be too long).`);
+  const outputMB = data.byteLength / BYTES_PER_MB;
+  if (outputMB <= size.limitMB) return { data, ...bitrates };
+  if (attempt >= MAX_ATTEMPTS) throw new Error(`Could not get the video under ${size.limitMB} MB (it may be too long).`);
 
-  const videoBitrate = Math.floor(bitrates.videoBitrate * (TARGET_BYTES / data.byteLength) * SIZE_HEADROOM);
-  return encodeToTarget(ffmpeg, inputPath, { ...bitrates, videoBitrate }, attempt + 1);
+  const videoBitrate = Math.floor(bitrates.videoBitrate * (size.aimMB / outputMB));
+  return encodeToTarget(ffmpeg, inputPath, { ...bitrates, videoBitrate }, size, attempt + 1);
 };
 
 // WORKERFS reads the file in place, so big inputs are never copied into wasm memory
-export const compressVideo = async (file, onProgress) => {
+export const compressVideo = async (file, { size }, onProgress) => {
   const ffmpeg = await loadFFmpeg();
   const inputPath = `${INPUT_DIR}/${file.name}`;
   const handleProgress = ({ progress }) => onProgress(Math.min(Math.max(progress, 0), 1));
@@ -119,7 +125,7 @@ export const compressVideo = async (file, onProgress) => {
   ffmpeg.on('progress', handleProgress);
   try {
     const info = await probe(ffmpeg, inputPath);
-    const { data, videoBitrate } = await encodeToTarget(ffmpeg, inputPath, bitratesFor(info));
+    const { data, videoBitrate } = await encodeToTarget(ffmpeg, inputPath, bitratesFor(info, size), size);
     return { blob: new Blob([data], { type: 'video/mp4' }), durationSec: info.durationSec, videoBitrate };
   } finally {
     ffmpeg.off('progress', handleProgress);

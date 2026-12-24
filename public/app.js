@@ -1,4 +1,4 @@
-import { compressVideo } from './compress.js';
+import { compressVideo, SIZES } from './compress.js';
 
 const byId = (id) => document.getElementById(id);
 
@@ -6,6 +6,7 @@ const dropZone = byId('dropZone');
 const fileInput = byId('fileInput');
 const controls = byId('controls');
 const compressBtn = byId('compressBtn');
+const sizeSelect = byId('sizeSelect');
 const progressWrap = byId('progressWrap');
 const progressBar = byId('progressBar');
 const result = byId('result');
@@ -83,7 +84,8 @@ const compress = async () => {
   hideError();
 
   try {
-    showResult(state.file, await compressVideo(state.file, setProgress));
+    const size = SIZES[sizeSelect.value];
+    showResult(state.file, await compressVideo(state.file, { size }, setProgress));
     setProgress(1);
   } catch (err) {
     showError(String(err?.message ?? err ?? 'Something went wrong.'));
@@ -98,6 +100,8 @@ const download = () => {
   const link = Object.assign(document.createElement('a'), { href: state.output.url, download: state.output.name });
   link.click();
 };
+
+sizeSelect.append(...SIZES.map(({ limitMB }, index) => new Option(`${limitMB} MB`, index)));
 
 fileInput.addEventListener('change', (e) => selectFile(e.target.files?.[0]));
 window.addEventListener('dragover', (e) => {
