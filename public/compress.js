@@ -25,6 +25,8 @@ const HEIGHT_STEPS = [
   { minBitrate: 0, height: 480 },
 ];
 
+const PREVIEW_HEIGHT = 360;
+
 const INPUT_DIR = '/input';
 const OUTPUT_FILE = 'output.mp4';
 const PROBE_FILE = 'probe.json';
@@ -51,6 +53,12 @@ const loadFFmpeg = () => {
     throw err;
   });
   return ffmpegLoader.promise;
+};
+
+// ffmpeg can't stop mid-run, so drop the worker and let the next job load a new one
+export const cancelFFmpeg = () => {
+  ffmpegLoader.promise?.then((ffmpeg) => ffmpeg.terminate()).catch(() => {});
+  ffmpegLoader.promise = null;
 };
 
 const probe = async (ffmpeg, inputPath) => {
@@ -80,8 +88,7 @@ const bitratesFor = ({ durationSec }, hasAudio, { aimMB }) => {
 const maxHeightFor = (videoBitrate) => HEIGHT_STEPS.find((step) => videoBitrate >= step.minBitrate).height;
 
 // Fit inside a 16:9 box for that height, keep aspect ratio, never upscale, keep dimensions even
-const scaleFilter = (videoBitrate) => {
-  const height = maxHeightFor(videoBitrate);
+const scaleFilter = (height) => {
   const width = Math.round((height * 16) / 9);
   return `scale='min(iw,${width})':'min(ih,${height})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos`;
 };
@@ -100,19 +107,41 @@ const compressArgs = (inputPath, clip, { videoBitrate, audioBitrate }) => [
   '-profile:v', 'high',
   '-pix_fmt', 'yuv420p',
   '-r', '30',
-  '-vf', `setpts=PTS/${clip.speed},${scaleFilter(videoBitrate)}`,
+  '-vf', `setpts=PTS/${clip.speed},${scaleFilter(maxHeightFor(videoBitrate))}`,
   ...(audioBitrate ? ['-af', `atempo=${clip.speed}`, '-c:a', 'aac', '-b:a', String(audioBitrate)] : ['-an']),
   '-movflags', '+faststart',
   OUTPUT_FILE,
 ];
 
-// Encode, check the real size, and retry at a lower bitrate if it still came out too big
-const encodeToTarget = async (ffmpeg, inputPath, clip, bitrates, size, attempt = 1) => {
-  const exitCode = await ffmpeg.exec(compressArgs(inputPath, clip, bitrates));
-  if (exitCode !== 0) throw new Error('Compression failed.');
+// Small and fast; frequent keyframes (-g) keep timeline dragging smooth
+const previewArgs = (inputPath) => [
+  '-y',
+  '-i', inputPath,
+  '-c:v', 'libx264',
+  '-crf', '28',
+  '-preset', 'ultrafast',
+  '-g', '30',
+  '-pix_fmt', 'yuv420p',
+  '-r', '30',
+  '-vf', scaleFilter(PREVIEW_HEIGHT),
+  '-c:a', 'aac',
+  '-movflags', '+faststart',
+  OUTPUT_FILE,
+];
 
+const encode = async (ffmpeg, args) => {
+  const exitCode = await ffmpeg.exec(args);
+  if (exitCode !== 0) throw new Error('Compression failed.');
   const data = await ffmpeg.readFile(OUTPUT_FILE);
   await ffmpeg.deleteFile(OUTPUT_FILE);
+  return data;
+};
+
+const toMp4Blob = (data) => new Blob([data], { type: 'video/mp4' });
+
+// Encode, check the real size, and retry at a lower bitrate if it still came out too big
+const encodeToTarget = async (ffmpeg, inputPath, clip, bitrates, size, attempt = 1) => {
+  const data = await encode(ffmpeg, compressArgs(inputPath, clip, bitrates));
   const outputMB = data.byteLength / BYTES_PER_MB;
   if (outputMB <= size.limitMB) return { data, ...bitrates };
   if (attempt >= MAX_ATTEMPTS) throw new Error(`Could not get the video under ${size.limitMB} MB (it may be too long).`);
@@ -136,20 +165,28 @@ const withProgress = async (ffmpeg, { durationSec }, onProgress, run) => {
 };
 
 // WORKERFS reads the file in place, so big inputs are never copied into wasm memory
-export const compressVideo = async (file, { size, edits }, onProgress) => {
+const withInput = async (file, run) => {
   const ffmpeg = await loadFFmpeg();
   const inputPath = `${INPUT_DIR}/${file.name}`;
-
   await ffmpeg.mount('WORKERFS', { files: [file] }, INPUT_DIR);
   try {
-    const info = await probe(ffmpeg, inputPath);
+    return await run(ffmpeg, inputPath, await probe(ffmpeg, inputPath));
+  } finally {
+    await ffmpeg.unmount(INPUT_DIR);
+  }
+};
+
+export const compressVideo = (file, { size, edits }, onProgress) =>
+  withInput(file, async (ffmpeg, inputPath, info) => {
     const clip = clipFor(edits, info);
     const bitrates = bitratesFor(clip, info.hasAudio, size);
     const { data, videoBitrate } = await withProgress(ffmpeg, clip, onProgress, () =>
       encodeToTarget(ffmpeg, inputPath, clip, bitrates, size),
     );
-    return { blob: new Blob([data], { type: 'video/mp4' }), durationSec: clip.durationSec, videoBitrate };
-  } finally {
-    await ffmpeg.unmount(INPUT_DIR);
-  }
-};
+    return { blob: toMp4Blob(data), durationSec: clip.durationSec, videoBitrate };
+  });
+
+export const convertForPreview = (file, onProgress) =>
+  withInput(file, async (ffmpeg, inputPath, info) =>
+    toMp4Blob(await withProgress(ffmpeg, info, onProgress, () => encode(ffmpeg, previewArgs(inputPath)))),
+  );

@@ -1,7 +1,8 @@
+import { cancelFFmpeg, convertForPreview } from './compress.js';
 import { byId, clamp, formatTime, parseTime } from './utils.js';
 
 const editor = byId('editor');
-const previewError = byId('previewError');
+const previewNote = byId('previewNote');
 const video = byId('editorVideo');
 const playBtn = byId('playBtn');
 const timeline = byId('timeline');
@@ -16,7 +17,14 @@ const TICKS = [0, 0.25, 0.5, 0.75, 1];
 const MIN_CLIP_SEC = 0.1;
 const NO_EDITS = { startSec: 0, endSec: null, speed: 1 }; // null means "to the end of the video"
 
-const state = { url: null, durationSec: 0, edits: NO_EDITS };
+const NOTES = {
+  converting: 'Preparing a preview for this video type. To skip trimming, compress without waiting.',
+  unavailable: 'This video can’t be previewed, so it can’t be trimmed. Speed and size still work.',
+};
+
+// conversion is the running preview job, null when there isn't one
+const CLOSED = { file: null, url: null, conversion: null, isConverted: false, durationSec: 0 };
+const state = { ...CLOSED, edits: NO_EDITS };
 
 export const getEdits = () => state.edits;
 
@@ -112,49 +120,88 @@ const renderTicks = () =>
     }),
   );
 
-const showPreview = (canPreview) => {
-  editor.classList.toggle('hidden', !canPreview);
-  byId('lengthField').classList.toggle('hidden', !canPreview);
-  previewError.classList.toggle('hidden', canPreview);
+// view: empty, converting, ready or unavailable
+const showView = (view) => {
+  editor.classList.toggle('hidden', view !== 'ready');
+  byId('lengthField').classList.toggle('hidden', view !== 'ready');
+  previewNote.classList.toggle('hidden', !NOTES[view]);
+  previewNote.textContent = NOTES[view] ?? '';
+};
+
+const loadSource = (blob) => {
+  if (state.url) URL.revokeObjectURL(state.url);
+  state.url = URL.createObjectURL(blob);
+  video.src = state.url;
+};
+
+const convert = async (file) => {
+  const conversion = Symbol('conversion');
+  const isCurrent = () => state.conversion === conversion;
+  state.conversion = conversion;
+  showView('converting');
+  try {
+    const blob = await convertForPreview(file, (fraction) => {
+      if (isCurrent()) previewNote.textContent = `${Math.round(fraction * 100)}% – ${NOTES.converting}`;
+    });
+    if (!isCurrent()) return;
+    Object.assign(state, { conversion: null, isConverted: true });
+    loadSource(blob);
+  } catch {
+    if (!isCurrent()) return;
+    state.conversion = null;
+    showView('unavailable');
+  }
+};
+
+const handleUnplayable = () => {
+  if (state.conversion) return;
+  if (state.isConverted) showView('unavailable');
+  else convert(state.file);
 };
 
 const startEditing = () => {
-  const { duration } = video;
-  if (!Number.isFinite(duration)) {
-    showPreview(false);
+  const { duration, videoWidth } = video;
+  if (!Number.isFinite(duration) || !videoWidth) {
+    handleUnplayable();
     return;
   }
   state.durationSec = duration;
   [playhead, startRange, endRange].forEach((range) => {
     range.max = duration;
   });
-  showPreview(true);
+  showView('ready');
   updateEdits({ endSec: duration });
   renderPlayhead();
   renderTicks();
 };
 
-export const pausePreview = () => video.pause();
+// Frees ffmpeg for compressing when a preview is still being made
+export const stopPreview = () => {
+  video.pause();
+  if (!state.conversion) return;
+  state.conversion = null;
+  cancelFFmpeg();
+  showView('unavailable');
+};
 
 export const closeEditor = () => {
-  video.pause();
+  stopPreview();
   video.removeAttribute('src');
   if (state.url) URL.revokeObjectURL(state.url);
-  Object.assign(state, { url: null, durationSec: 0 });
+  Object.assign(state, CLOSED);
   updateEdits(NO_EDITS);
-  editor.classList.add('hidden');
-  previewError.classList.add('hidden');
+  showView('empty');
 };
 
 // TODO: show video frames along the timeline
 export const openEditor = (file) => {
   closeEditor();
-  state.url = URL.createObjectURL(file);
-  video.src = state.url;
+  state.file = file;
+  loadSource(file);
 };
 
 video.addEventListener('loadedmetadata', startEditing);
-video.addEventListener('error', () => showPreview(false));
+video.addEventListener('error', handleUnplayable);
 video.addEventListener('click', togglePlay);
 video.addEventListener('timeupdate', syncPlayback);
 video.addEventListener('play', () => {

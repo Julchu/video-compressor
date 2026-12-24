@@ -1,5 +1,5 @@
 import { compressVideo, SIZES } from './compress.js';
-import { closeEditor, getEdits, openEditor, pausePreview } from './editor.js';
+import { closeEditor, getEdits, openEditor, stopPreview } from './editor.js';
 import { byId } from './utils.js';
 
 const dropZone = byId('dropZone');
@@ -79,7 +79,7 @@ const showResult = (file, { blob, durationSec, videoBitrate }) => {
 const compress = async () => {
   if (!state.file) return;
   clearOutput();
-  pausePreview();
+  stopPreview();
   setBusy(true);
   compressBtn.textContent = 'Loading compressor (~30 MB, first time only)…';
   progressWrap.classList.remove('hidden');
