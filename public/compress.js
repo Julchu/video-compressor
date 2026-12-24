@@ -64,10 +64,10 @@ const probe = async (ffmpeg, inputPath) => {
   };
 };
 
-const clipFor = ({ startSec, endSec }, info) => ({
-  startSec,
-  durationSec: (endSec ?? info.durationSec) - startSec,
-});
+const clipFor = ({ startSec, endSec, speed }, info) => {
+  const inputSec = (endSec ?? info.durationSec) - startSec;
+  return { startSec, inputSec, speed, durationSec: inputSec / speed };
+};
 
 // Split the size budget between audio and video
 const bitratesFor = ({ durationSec }, hasAudio, { aimMB }) => {
@@ -90,7 +90,7 @@ const scaleFilter = (videoBitrate) => {
 const compressArgs = (inputPath, clip, { videoBitrate, audioBitrate }) => [
   '-y',
   '-ss', String(clip.startSec),
-  '-t', String(clip.durationSec),
+  '-t', String(clip.inputSec),
   '-i', inputPath,
   '-c:v', 'libx264',
   '-b:v', String(videoBitrate),
@@ -100,8 +100,8 @@ const compressArgs = (inputPath, clip, { videoBitrate, audioBitrate }) => [
   '-profile:v', 'high',
   '-pix_fmt', 'yuv420p',
   '-r', '30',
-  '-vf', scaleFilter(videoBitrate),
-  ...(audioBitrate ? ['-c:a', 'aac', '-b:a', String(audioBitrate)] : ['-an']),
+  '-vf', `setpts=PTS/${clip.speed},${scaleFilter(videoBitrate)}`,
+  ...(audioBitrate ? ['-af', `atempo=${clip.speed}`, '-c:a', 'aac', '-b:a', String(audioBitrate)] : ['-an']),
   '-movflags', '+faststart',
   OUTPUT_FILE,
 ];

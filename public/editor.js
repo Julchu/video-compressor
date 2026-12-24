@@ -10,10 +10,11 @@ const startRange = byId('startRange');
 const endRange = byId('endRange');
 const startInput = byId('startInput');
 const endInput = byId('endInput');
+const speedRange = byId('speedRange');
 
 const TICKS = [0, 0.25, 0.5, 0.75, 1];
 const MIN_CLIP_SEC = 0.1;
-const NO_EDITS = { startSec: 0, endSec: null }; // null means "to the end of the video"
+const NO_EDITS = { startSec: 0, endSec: null, speed: 1 }; // null means "to the end of the video"
 
 const state = { url: null, durationSec: 0, edits: NO_EDITS };
 
@@ -24,15 +25,27 @@ const renderPlayhead = () => {
   byId('currentTime').textContent = `${formatTime(video.currentTime)} / ${formatTime(state.durationSec)}`;
 };
 
-const renderEdits = () => {
-  const { startSec, endSec } = state.edits;
+const renderSpeed = () => {
+  const { speed } = state.edits;
+  speedRange.value = speed;
+  byId('speedLabel').textContent = `${speed}×`;
+  video.playbackRate = speed;
+};
+
+const renderTrim = () => {
+  const { startSec, endSec, speed } = state.edits;
   startRange.value = startSec;
   endRange.value = endSec;
   startInput.value = formatTime(startSec);
   endInput.value = formatTime(endSec);
   timeline.style.setProperty('--start', startSec / state.durationSec);
   timeline.style.setProperty('--end', endSec / state.durationSec);
-  byId('clipLength').textContent = formatTime(endSec - startSec);
+  byId('clipLength').textContent = formatTime((endSec - startSec) / speed);
+};
+
+const renderEdits = () => {
+  renderSpeed();
+  if (state.durationSec) renderTrim();
 };
 
 const updateEdits = (changes) => {
@@ -101,6 +114,7 @@ const renderTicks = () =>
 
 const showPreview = (canPreview) => {
   editor.classList.toggle('hidden', !canPreview);
+  byId('lengthField').classList.toggle('hidden', !canPreview);
   previewError.classList.toggle('hidden', canPreview);
 };
 
@@ -115,7 +129,7 @@ const startEditing = () => {
     range.max = duration;
   });
   showPreview(true);
-  updateEdits({ startSec: 0, endSec: duration });
+  updateEdits({ endSec: duration });
   renderPlayhead();
   renderTicks();
 };
@@ -126,7 +140,8 @@ export const closeEditor = () => {
   video.pause();
   video.removeAttribute('src');
   if (state.url) URL.revokeObjectURL(state.url);
-  Object.assign(state, { url: null, durationSec: 0, edits: NO_EDITS });
+  Object.assign(state, { url: null, durationSec: 0 });
+  updateEdits(NO_EDITS);
   editor.classList.add('hidden');
   previewError.classList.add('hidden');
 };
@@ -156,3 +171,4 @@ startRange.addEventListener('input', () => setStart(startRange.valueAsNumber));
 endRange.addEventListener('input', () => setEnd(endRange.valueAsNumber));
 startInput.addEventListener('change', () => applyTyped(startInput, setStart));
 endInput.addEventListener('change', () => applyTyped(endInput, setEnd));
+speedRange.addEventListener('input', () => updateEdits({ speed: speedRange.valueAsNumber }));
