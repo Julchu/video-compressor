@@ -26,6 +26,7 @@ const HEIGHT_STEPS = [
 ];
 
 const PREVIEW_HEIGHT = 360;
+const FALLBACK_SEC = 1; // when the video doesn't store its length
 
 const INPUT_DIR = '/input';
 const OUTPUT_FILE = 'output.mp4';
@@ -67,13 +68,14 @@ const probe = async (ffmpeg, inputPath) => {
   await ffmpeg.deleteFile(PROBE_FILE);
   const duration = parseFloat(format?.duration);
   return {
-    durationSec: duration > 0 ? duration : 1,
+    durationSec: duration > 0 ? duration : null, // some recordings don't store a length
     hasAudio: streams.some((stream) => stream.codec_type === 'audio'),
+    hasVideo: streams.some((stream) => stream.codec_type === 'video'),
   };
 };
 
 const clipFor = ({ startSec, endSec, speed }, info) => {
-  const inputSec = (endSec ?? info.durationSec) - startSec;
+  const inputSec = (endSec ?? info.durationSec ?? FALLBACK_SEC) - startSec;
   return { startSec, inputSec, speed, durationSec: inputSec / speed };
 };
 
@@ -165,7 +167,7 @@ const withProgress = async (ffmpeg, { durationSec }, onProgress, run) => {
 };
 
 // WORKERFS reads the file in place, so big inputs are never copied into wasm memory
-const withInput = async (file, run) => {
+const mountInput = async (file, run) => {
   const ffmpeg = await loadFFmpeg();
   const inputPath = `${INPUT_DIR}/${file.name}`;
   await ffmpeg.mount('WORKERFS', { files: [file] }, INPUT_DIR);
@@ -175,6 +177,16 @@ const withInput = async (file, run) => {
     await ffmpeg.unmount(INPUT_DIR);
   }
 };
+
+// ffmpeg does one job at a time, so each job waits for the one before it
+const queue = { last: Promise.resolve() };
+const withInput = (file, run) => {
+  const job = queue.last.then(() => mountInput(file, run));
+  queue.last = job.catch(() => {});
+  return job;
+};
+
+export const readVideoInfo = (file) => withInput(file, async (ffmpeg, inputPath, info) => info);
 
 export const compressVideo = (file, { size, edits }, onProgress) =>
   withInput(file, async (ffmpeg, inputPath, info) => {
@@ -187,6 +199,7 @@ export const compressVideo = (file, { size, edits }, onProgress) =>
   });
 
 export const convertForPreview = (file, onProgress) =>
-  withInput(file, async (ffmpeg, inputPath, info) =>
-    toMp4Blob(await withProgress(ffmpeg, info, onProgress, () => encode(ffmpeg, previewArgs(inputPath)))),
-  );
+  withInput(file, async (ffmpeg, inputPath, info) => {
+    const clip = clipFor({ startSec: 0, endSec: null, speed: 1 }, info);
+    return toMp4Blob(await withProgress(ffmpeg, clip, onProgress, () => encode(ffmpeg, previewArgs(inputPath))));
+  });

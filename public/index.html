@@ -106,8 +106,15 @@
   button.secondary { background: #2b2d35; color: var(--text); }
   button.secondary:hover { background: #373a45; }
 
-  .editor { margin-top: 12px; }
-  .editor video { display: block; cursor: pointer; }
+  .player { margin-top: 12px; }
+  .player video { display: block; cursor: pointer; }
+  .preview-offer {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px;
+    margin-top: 12px; padding: 20px;
+    border: 1px solid var(--border); border-radius: 10px;
+    background: #000; color: var(--muted); font-size: 13px; text-align: center;
+  }
+  .preview-offer button { flex: 0 0 auto; min-width: 180px; padding: 10px 16px; }
   .player-bar { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
   .player-bar button { flex: 0 0 72px; padding: 8px 0; }
   .time { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -237,13 +244,21 @@
       <button class="secondary" id="clearBtn" type="button" style="flex:0 0 auto;padding:6px 10px;">Remove</button>
     </div>
 
-    <div class="editor hidden" id="editor">
+    <div class="player hidden" id="player">
       <video id="editorVideo" playsinline preload="auto"></video>
       <div class="player-bar">
         <button class="secondary" id="playBtn" type="button">Play</button>
         <span class="time" id="currentTime"></span>
       </div>
+    </div>
 
+    <div class="preview-offer hidden" id="previewOffer">
+      <span>This browser can’t play this video type. You can still set the times below, or make a preview first.</span>
+      <button class="secondary" id="previewBtn" type="button">Make preview</button>
+    </div>
+    <p class="note hidden" id="previewNote"></p>
+
+    <div class="trim hidden" id="trim">
       <div class="timeline" id="timeline">
         <div class="bar"><div class="selection"></div></div>
         <input class="playhead" id="playhead" type="range" min="0" step="0.01" aria-label="Current time" />
@@ -257,7 +272,6 @@
         <label class="field">End <input id="endInput" type="text" autocomplete="off" /></label>
       </div>
     </div>
-    <p class="note hidden" id="previewNote"></p>
 
     <div class="fields">
       <label class="field"><span>Speed <strong id="speedLabel"></strong></span>
